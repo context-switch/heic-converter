@@ -14,7 +14,14 @@ brew install libheif        # macOS
 sudo apt install libheif-dev  # Debian/Ubuntu
 ```
 
-## Build & install
+## Download
+
+Every merge to `master` publishes a pre-release on the
+[Releases page](https://github.com/context-switch/heic-converter/releases)
+with tarballs for Apple silicon, Intel macOS and x86_64 Linux. Install libheif
+(above), unpack, and run `./heic`.
+
+## Build from source
 
 ```sh
 cargo build --release

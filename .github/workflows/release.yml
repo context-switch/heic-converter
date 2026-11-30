@@ -1,0 +1,104 @@
+name: Build & Pre-release
+
+on:
+  push:
+    branches: [master]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  build:
+    name: Build (${{ matrix.target }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: macos-latest
+            target: aarch64-apple-darwin
+          - os: macos-15-intel
+            target: x86_64-apple-darwin
+          - os: ubuntu-latest
+            target: x86_64-unknown-linux-gnu
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install libheif (macOS)
+        if: runner.os == 'macOS'
+        run: brew install libheif
+
+      - name: Install libheif (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libheif-dev libheif-plugin-libde265
+
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Lint
+        run: |
+          cargo fmt --check
+          cargo clippy --all-targets -- -D warnings
+
+      - name: Test
+        run: cargo test --release
+
+      - name: Package
+        shell: bash
+        run: |
+          VERSION=$(cargo metadata --no-deps --format-version 1 | python3 -c 'import json,sys;print(json.load(sys.stdin)["packages"][0]["version"])')
+          NAME="heic-${VERSION}-${{ matrix.target }}"
+          mkdir -p "dist/${NAME}"
+          cp target/release/heic README.md "dist/${NAME}/"
+          tar -C dist -czf "dist/${NAME}.tar.gz" "${NAME}"
+          echo "VERSION=${VERSION}" >> "$GITHUB_ENV"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: heic-${{ matrix.target }}
+          path: dist/*.tar.gz
+          if-no-files-found: error
+
+  prerelease:
+    name: Publish pre-release
+    if: github.event_name != 'pull_request'
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+
+      - name: Create pre-release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          VERSION=$(cargo metadata --no-deps --format-version 1 | python3 -c 'import json,sys;print(json.load(sys.stdin)["packages"][0]["version"])')
+          TAG="v${VERSION}-pre.${{ github.run_number }}"
+          SHORT_SHA=$(git rev-parse --short "$GITHUB_SHA")
+          ls -l dist
+          cat > notes.md <<NOTES
+          Automated pre-release from \`master\` at ${SHORT_SHA}.
+
+          Binaries are dynamically linked against libheif. Install it first:
+
+          - macOS: \`brew install libheif\`
+          - Debian/Ubuntu: \`sudo apt install libheif1 libheif-plugin-libde265\`
+
+          Then unpack the tarball for your platform and run \`./heic --help\`.
+          NOTES
+          gh release create "$TAG" dist/*.tar.gz \
+            --prerelease \
+            --target "$GITHUB_SHA" \
+            --title "heic ${TAG}" \
+            --notes-file notes.md
